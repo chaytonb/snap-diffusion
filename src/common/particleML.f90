@@ -46,6 +46,8 @@ module particleML
         real         :: zmetres
         !> forbidden state flag
         integer      :: icbt=1
+        !> Whether the first Langevin step has sampled a turbulent velocity
+        logical      :: langevin_initialized = .false.
         !> sigma/eta at top of boundary layer
         real           :: tbl
         !> top of domain in hybrid coords (only used for non-reflecting well mixed tests)

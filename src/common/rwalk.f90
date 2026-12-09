@@ -57,6 +57,7 @@ module rwalkML
   logical, save, public :: scheme_is_tke                   = .FALSE.
   logical, save, public :: scheme_uses_adaptive_above_bl   = .FALSE.
   logical, save, public :: reflecting_top   = .TRUE.
+  logical, save, public :: reflecting_top_configured = .FALSE.
   integer, save, public :: diffusion_scheme_id = 0
   integer, save, public :: bl_id = 0
   integer, save, public :: integration_id = 0
@@ -111,53 +112,14 @@ subroutine turbulence_master(part,pextra, dt_remaining, adaptive)
   logical, intent(in) :: adaptive
 
   if (diffusion_scheme_id == 5) then
-    if (reflecting_top) then
-      ! Check if particle within abl
-      if (part%zmetres.le.part%hbl) then
-        call rdm_variable(part, pextra, dt_remaining, adaptive)
-      else
-        call rdm_variable_above_bl(part, pextra, dt_remaining, adaptive)
-      endif
-    else
-      call rdm_variable(part, pextra, dt_remaining, adaptive)
-    endif
+    call rdm_variable(part, pextra, dt_remaining, adaptive)
   elseif (diffusion_scheme_id == 3) then
     if (integration_id == 1) then
-      ! Standard Langevin formulation with Euler-Maruyama integration
-      if (reflecting_top) then
-        if (part%zmetres.le.part%hbl) then
-          call langevin_thomson_em(part, pextra, dt_remaining, adaptive)
-        else
-          call langevin_thomson_em_above_bl(part, pextra, dt_remaining, adaptive)
-        endif
-      else
-        call langevin_thomson_em(part, pextra, dt_remaining, adaptive)
-      endif
+      call langevin_thomson_em(part, pextra, dt_remaining, adaptive)
+    elseif (langevin_switch) then
+      call langevin_leggraup_lr(part, pextra, dt_remaining, adaptive)
     else
-      if (langevin_switch) then
-        if (reflecting_top) then
-          if (part%zmetres.le.part%hbl) then
-            ! Langevin equation with Legg and Raupach drift, and LEGGRAUP integration
-            call langevin_leggraup_lr(part, pextra, dt_remaining, adaptive)
-          else
-            call langevin_lr_above_bl(part, pextra, dt_remaining, adaptive)
-          endif
-        else
-          call langevin_leggraup_lr(part, pextra, dt_remaining, adaptive)
-        endif
-      else
-        if (reflecting_top) then
-          ! Standard Langevin formulation with LEGGRAUP integration
-          if (part%zmetres.le.part%hbl) then
-            ! Langevin equation with Legg and Raupach drift, and LEGGRAUP integration
-            call langevin_thomson_lr(part, pextra, dt_remaining, adaptive)
-          else
-            call langevin_lr_above_bl(part, pextra, dt_remaining, adaptive)
-          endif
-        else
-          call langevin_thomson_lr(part, pextra, dt_remaining, adaptive)
-        endif
-      endif
+      call langevin_thomson_lr(part, pextra, dt_remaining, adaptive)
     endif
   elseif (diffusion_scheme_id == 4) then
     ! Check if particle within abl
@@ -212,8 +174,8 @@ subroutine rwalk(blfullmix,part,pextra)
 
   real(real64) :: rnd(3), rl, vabs
   real(real64) :: rv, top_entrainment, bl_entrainment_thickness
-
   real(real64) :: a
+  logical :: reflected
 
 ! the random_number function returns 3 (x,y,z) random real numbers between 0.0 and 1.0
   call random_number(rnd)
@@ -235,82 +197,46 @@ subroutine rwalk(blfullmix,part,pextra)
 
 
 ! vertical diffusion
-  if (part%z <= part%tbl) then ! Above boundary layer
-
-    ! if ((part%z + vrdbla*rnd(3)).gt.part%tbl) then ! reflect off BL top
-    !   part%z = 2 * part%tbl - (part%z + vrdbla*rnd(3))
-    ! else
-    !   part%z = part%z + vrdbla*rnd(3)
-    ! endif
-    if (well_mixed_test) then 
-      ! If well mixed test, reflect at 1.5h
-      if ((part%z + vrdbla*rnd(3)).lt.part%domain_top) then 
-        part%z = 2 * part%domain_top - (part%z + vrdbla*rnd(3))
-      else
-        part%z = part%z + vrdbla*rnd(3)
-      endif
-    else
+  if (.not. reflecting_top_configured .and. .not. well_mixed_test) then
+    ! Preserve operational SNAP's entrainment zone unless a boundary mode is selected.
+    if (part%z <= part%tbl) then
       part%z = part%z + vrdbla*rnd(3)
-    endif
-
-  else ! In boundary layer
-    bl_entrainment_thickness = (1.0 - part%tbl)*(1.+entrainment)
-    if (blfullmix .or. (tsqrtfactor_v .gt. 1.0)) then ! full mixing
-      part%z = 1.0 - bl_entrainment_thickness*(rnd(3)+0.5)
-
-    else ! vertical mixing split in smaller time-steps   
-      rv  = (1-part%tbl)*tsqrtfactor_v
-
-      part%z = part%z + rv*rnd(3)
-
-      !... reflection from the ABL top
-      !... but allow for entrainment
-      ! top_entrainment 10% higher than tbl
-      if (.not.well_mixed_test) then
-        top_entrainment = max(0., 1.0 - bl_entrainment_thickness)
-        if(part%z < top_entrainment) then
-          part%z = 2.0*part%tbl - part%z 
-        endif
-
-      !... reflection from the bottom
-        if(part%z > 1.0) then
-          part%z = 2.0 - part%z
-        endif
-
-      !..vertical limits
-        part%z = min(part%z, 1.0d0)
-        part%z = max(part%z, real(top_entrainment, kind=kind(part%z)))
+    else
+      bl_entrainment_thickness = (1.0 - part%tbl)*(1.0 + entrainment)
+      if (blfullmix .or. tsqrtfactor_v > 1.0) then
+        part%z = 1.0 - bl_entrainment_thickness*(rnd(3)+0.5)
       else
-        if (reflecting_top) then
-          ! Reflect from boundary layer top
-          top_entrainment = part%tbl
-          if(part%z < top_entrainment) then
-            part%z = 2.0*part%tbl - part%z 
-          endif
-
-        !... reflection from the bottom
-          if(part%z > 1.0) then
-            part%z = 2.0 - part%z
-          endif
-
-        !..vertical limits
-          part%z = min(part%z, 1.0d0)
-          part%z = max(part%z, real(top_entrainment, kind=kind(part%z)))
-        else ! Standard reflection logic, well mixed but reflection at 1.1h
-          top_entrainment = max(0., 1.0 - bl_entrainment_thickness)
-          if(part%z < top_entrainment) then
-            part%z = 2.0*part%tbl - part%z 
-          endif
-
-        !... reflection from the bottom
-          if(part%z > 1.0) then
-            part%z = 2.0 - part%z
-          endif
-        endif
+        part%z = part%z + (1.0-part%tbl)*tsqrtfactor_v*rnd(3)
+        top_entrainment = max(0.0_real64, 1.0 - bl_entrainment_thickness)
+        if (part%z < top_entrainment) part%z = 2.0*part%tbl - part%z
+        if (part%z > 1.0) part%z = 2.0 - part%z
+        part%z = max(top_entrainment, min(part%z, 1.0_real64))
       endif
-    end if
+    endif
+    return
   end if
 
+  if (part%z <= part%tbl) then
+    part%z = part%z + vrdbla*rnd(3)
+    if (reflecting_top) then
+      if (part%z > part%tbl) part%z = 2.0*part%tbl - part%z
+      return
+    endif
+  else if (blfullmix .or. tsqrtfactor_v > 1.0) then
+    part%z = 1.0 - (1.0-part%tbl)*(rnd(3)+0.5)
+  else
+    rv = (1.0-part%tbl)*tsqrtfactor_v
+    part%z = part%z + rv*rnd(3)
+  endif
+
+  if (reflecting_top) then
+    call reflect_interval(part%z, real(part%tbl, real64), 1.0_real64, reflected)
+    if (part%z == part%tbl .and. part%tbl < 1.0) part%z = nearest(part%z, 1.0_real64)
+  else if (well_mixed_test) then
+    call reflect_interval(part%z, real(part%domain_top, real64), 1.0_real64, reflected)
+  else if (part%z > 1.0) then
+    part%z = 2.0 - part%z
+  endif
 end subroutine rwalk
 
 subroutine turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, &
@@ -351,6 +277,22 @@ subroutine turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, &
   real :: eps
   real :: depsdz
   real :: dtlw_dz
+
+  if (part%zmetres > part%hbl .or. part%hbl <= 0.0) then
+    sigu = sigu_min
+    sigv = sigu_min
+    sigw = sigw_min
+    tlu = ku_ft / sigu**2
+    tlv = tlu
+    tlw = kz_ft / sigw**2
+    ku = ku_ft
+    kv = ku_ft
+    kz = kz_ft
+    dkdz = 0.0
+    dsigw2dz = 0.0
+    dsigwdz = 0.0
+    return
+  endif
 
   logical :: zeta_clipped
 
@@ -479,6 +421,72 @@ subroutine turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, &
 
 end subroutine turb_profiles
 
+subroutine initialize_langevin_velocity(part, sigu, sigv, sigw_scale)
+  use particleML, only: Particle
+
+  type(Particle), intent(inout) :: part
+  real, intent(in) :: sigu, sigv, sigw_scale
+
+  if (part%langevin_initialized) return
+
+  ! Thomson stores w'/sigma_w; Legg-Raupach stores w' in m/s.
+  if (nrand+2 > max_rands) nrand = 1
+  part%turbvelu = sigu * rands(nrand)
+  part%turbvelv = sigv * rands(nrand+1)
+  part%turbvelw = sigw_scale * rands(nrand+2)
+  nrand = nrand + 3
+  part%langevin_initialized = .true.
+end subroutine initialize_langevin_velocity
+
+pure subroutine reflect_interval(position, lower, upper, reflected)
+  real(real64), intent(inout) :: position
+  real(real64), intent(in) :: lower, upper
+  logical, intent(out) :: reflected
+  real(real64) :: width, folded
+
+  reflected = .false.
+  if (upper <= lower) then
+    position = lower
+  else if (position < lower .or. position > upper) then
+    width = upper - lower
+    ! Fold any number of wall crossings into the interval.
+    folded = modulo(position - lower, 2.0*width)
+    reflected = folded > width
+    if (folded == 0.0) reflected = position > upper
+    if (folded == width) reflected = position < lower
+    position = lower + min(folded, 2.0*width - folded)
+  endif
+end subroutine reflect_interval
+
+subroutine apply_vertical_diffusion(part, displacement)
+  use particleML, only: Particle
+
+  type(Particle), intent(inout) :: part
+  real(real64), intent(in) :: displacement
+  real(real64) :: next_z, h
+  logical :: reflected
+
+  h = part%hbl
+  next_z = real(part%zmetres, real64) + displacement
+  if (reflecting_top .and. h > 0.0) then
+    if (part%zmetres <= h) then
+      call reflect_interval(next_z, 0.0_real64, h, reflected)
+    else
+      reflected = next_z < h
+      if (reflected) next_z = 2.0*h - next_z
+      ! Keep the free-troposphere side if rounding would put the particle on the wall.
+      next_z = max(next_z, real(nearest(part%hbl, 1.0), real64))
+    endif
+  else if (well_mixed_test .and. h > 0.0) then
+    call reflect_interval(next_z, 0.0_real64, 1.5*h, reflected)
+  else
+    reflected = next_z < 0.0
+    if (reflected) next_z = -next_z
+  endif
+  part%zmetres = real(next_z)
+  if (reflected) part%turbvelw = -part%turbvelw
+end subroutine apply_vertical_diffusion
+
 subroutine langevin_thomson_em(part, pextra, dt_remaining, adaptive)
   USE particleML, only: extraParticle, Particle
 
@@ -493,7 +501,6 @@ subroutine langevin_thomson_em(part, pextra, dt_remaining, adaptive)
   real :: sigu, sigv, sigw
   real :: tlu, tlv, tlw
   real :: ku, kv, kz, dkdz, dsigw2dz, dsigwdz
-  real :: delz
   real :: dttlu, dttlv, dttlw
   real :: density_corr
 
@@ -503,22 +510,13 @@ subroutine langevin_thomson_em(part, pextra, dt_remaining, adaptive)
     density_corr = 0
   endif
 
-  if (part%zmetres.lt.part%hbl) then
-    call turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, ku, kv, kz, dkdz, &
-                        dsigw2dz, dsigwdz, part, pextra)
-  else
-    sigu = 0.25
-    sigv = 0.25
-    sigw = 0.1
-    dsigwdz = 0.0
-    tlu = 300
-    tlv = 300
-    tlw = 100
-  endif
+  call turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, ku, kv, kz, dkdz, &
+                     dsigw2dz, dsigwdz, part, pextra)
 
   part%tlw = tlw
   part%sigw = sigw
   part%dsigwdz = dsigwdz
+  call initialize_langevin_velocity(part, sigu, sigv, 1.0)
 
   ! Based on turbulence parameters, calculate size of integration time step
   call set_turbulence_timestep(part, dt_remaining, adaptive, .false.)
@@ -535,90 +533,8 @@ subroutine langevin_thomson_em(part, pextra, dt_remaining, adaptive)
                   + sqrt(2.0*dttlw)*rands(nrand+2)
   nrand = nrand + 3
 
-  ! Calculate new vertical position
-  delz=part%turbvelw*sigw*part%ptstep
-  part%zmetres = part%zmetres + delz
-
-  ! ! Reflection and position updates
-  if (reflecting_top) then
-    ! Reflect from both ground and ABL top
-    do while (part%zmetres < 0.0 .or. part%zmetres > part%hbl)
-      if (part%zmetres < 0.0) then
-        part%zmetres = -part%zmetres
-        part%turbvelw = -part%turbvelw
-      else if (part%zmetres > part%hbl) then
-        part%zmetres = 2.0 * part%hbl - part%zmetres
-        part%turbvelw = -part%turbvelw
-      endif
-    end do
-  else
-    if (part%zmetres < 0.0) then ! reflection at ground
-      part%zmetres = -part%zmetres
-      part%turbvelw = -part%turbvelw
-    endif
-    if (well_mixed_test) then
-      if (part%zmetres > 1.5 * part%hbl) then
-        part%zmetres = 3.0 * part%hbl - part%zmetres
-        part%turbvelw = -part%turbvelw
-      endif
-    endif
-  endif
-
+  call apply_vertical_diffusion(part, part%turbvelw * sigw * part%ptstep)
 end subroutine langevin_thomson_em
-
-subroutine langevin_thomson_em_above_bl(part, pextra, dt_remaining, adaptive)
-  use particleML, only: extraParticle, Particle
-  implicit none
-
-  type(Particle), intent(inout) :: part
-  type(extraParticle), intent(inout) :: pextra
-
-  real, intent(in) :: dt_remaining
-  logical, intent(in) :: adaptive
-
-  real :: sigu, sigv, sigw
-  real ::  tlu, tlv, tlw
-  real :: dsigwdz
-  real :: delz
-  real :: dttlu, dttlv, dttlw
-
-  ! Default free troposphere values
-  sigu = 0.25
-  sigv = 0.25
-  sigw = 0.1
-  dsigwdz = 0.0
-  tlu = 300
-  tlv = 300
-  tlw = 100
-
-  part%tlw = tlw
-  part%sigw = sigw
-  part%dsigwdz = dsigwdz
-
-  ! Based on turbulence parameters, calculate size of integration time step
-  call set_turbulence_timestep(part, dt_remaining, adaptive, .false.)
-
-  dttlu = part%ptstep/tlu
-  dttlv = part%ptstep/tlv
-  dttlw = part%ptstep/tlw
-
-  ! Calculate turbulent velocities
-  if (nrand+2.gt.max_rands) nrand=1
-  part%turbvelu = (1.0-dttlu) * part%turbvelu + rands(nrand) * sigu * sqrt(2.0*dttlu)
-  part%turbvelv = (1.0-dttlv) * part%turbvelv + rands(nrand+1) * sigv * sqrt(2.0*dttlv)
-  part%turbvelw = (1.0-dttlw) * part%turbvelw + sqrt(2.0*dttlw)*rands(nrand+2)
-  nrand = nrand + 3
-
-  ! Calculate new vertical position
-  delz=part%turbvelw*sigw*part%ptstep
-  part%zmetres = part%zmetres + delz
-
-  if (part%zmetres < part%hbl) then ! Reflect from top of BL
-    part%zmetres = 2.0 * part%hbl - part%zmetres
-    part%turbvelw = -part%turbvelw
-  endif
-
-end subroutine langevin_thomson_em_above_bl
 
 subroutine langevin_leggraup_lr(part, pextra, dt_remaining, adaptive)
   use particleML, only: extraParticle, Particle
@@ -632,7 +548,6 @@ subroutine langevin_leggraup_lr(part, pextra, dt_remaining, adaptive)
 
   real :: sigu, sigv, sigw, tlu, tlv, tlw
   real :: ku, kv, kz, dkdz, dsigw2dz, dsigwdz
-  real :: delz
   real :: ru, rv, rw
   real :: dttlu, dttlv, dttlw
   real :: density_corr
@@ -658,8 +573,10 @@ subroutine langevin_leggraup_lr(part, pextra, dt_remaining, adaptive)
 
   part%tlw = tlw
   part%sigw = sigw
+  part%dsigwdz = dsigwdz
+  call initialize_langevin_velocity(part, sigu, sigv, sigw)
 
-  call set_turbulence_timestep(part, dt_remaining, adaptive, .false.)
+  call set_turbulence_timestep(part, dt_remaining, adaptive, .false., velocity_scale=1.0)
 
   dttlu = part%ptstep / tlu
   dttlv = part%ptstep / tlv
@@ -677,33 +594,7 @@ subroutine langevin_leggraup_lr(part, pextra, dt_remaining, adaptive)
                 + sqrt(1.0 - rw**2) * sigw * rands(nrand+2)
   nrand = nrand + 3
 
-  delz = part%turbvelw * part%ptstep
-  part%zmetres = part%zmetres + delz
-
-  if (reflecting_top) then
-    ! Reflect from both ground and ABL top
-    do while (part%zmetres < 0.0 .or. part%zmetres > part%hbl)
-      if (part%zmetres < 0.0) then
-        part%zmetres = -part%zmetres
-        part%turbvelw = -part%turbvelw
-      else if (part%zmetres > part%hbl) then
-        part%zmetres = 2.0 * part%hbl - part%zmetres
-        part%turbvelw = -part%turbvelw
-      endif
-    end do
-  else
-    if (part%zmetres < 0.0) then ! reflection at ground
-      part%zmetres = -part%zmetres
-      part%turbvelw = -part%turbvelw
-    endif
-    if (well_mixed_test) then
-      if (part%zmetres > 1.5 * part%hbl) then
-        part%zmetres = 3.0 * part%hbl - part%zmetres
-        part%turbvelw = -part%turbvelw
-      endif
-    endif
-  endif
-
+  call apply_vertical_diffusion(part, part%turbvelw * part%ptstep)
 end subroutine langevin_leggraup_lr
 
 subroutine langevin_thomson_lr(part, pextra, dt_remaining, adaptive)
@@ -718,7 +609,6 @@ subroutine langevin_thomson_lr(part, pextra, dt_remaining, adaptive)
 
   real :: sigu, sigv, sigw, tlu, tlv, tlw
   real :: ku, kv, kz, dkdz, dsigw2dz, dsigwdz
-  real :: delz
   real :: ru, rv, rw
   real :: dttlu, dttlv, dttlw
   real :: density_corr
@@ -729,22 +619,13 @@ subroutine langevin_thomson_lr(part, pextra, dt_remaining, adaptive)
     density_corr = 0
   endif
 
-  if (part%zmetres.lt.part%hbl) then
-    call turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, ku, kv, kz, dkdz, &
-                        dsigw2dz, dsigwdz, part, pextra)
-  else
-    sigu = 0.25
-    sigv = 0.25
-    sigw = 0.1
-    dsigwdz = 0.0
-    tlu = 300
-    tlv = 300
-    tlw = 100
-  endif
+  call turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, ku, kv, kz, dkdz, &
+                     dsigw2dz, dsigwdz, part, pextra)
 
   part%tlw = tlw
   part%sigw = sigw
   part%dsigwdz = dsigwdz
+  call initialize_langevin_velocity(part, sigu, sigv, 1.0)
 
   call set_turbulence_timestep(part, dt_remaining, adaptive, .false.)
 
@@ -764,69 +645,8 @@ subroutine langevin_thomson_lr(part, pextra, dt_remaining, adaptive)
                 + sqrt(1.0 - rw**2) * rands(nrand+2)
   nrand = nrand + 3
 
-  delz = part%turbvelw * sigw * part%ptstep
-  part%zmetres = part%zmetres + delz
-
-  if (reflecting_top) then
-    ! Reflect from both ground and ABL top
-    do while (part%zmetres < 0.0 .or. part%zmetres > part%hbl)
-      if (part%zmetres < 0.0) then
-        part%zmetres = -part%zmetres
-        part%turbvelw = -part%turbvelw
-      else if (part%zmetres > part%hbl) then
-        part%zmetres = 2.0 * part%hbl - part%zmetres
-        part%turbvelw = -part%turbvelw
-      endif
-    end do
-  else
-    if (part%zmetres < 0.0) then ! reflection at ground
-      part%zmetres = -part%zmetres
-      part%turbvelw = -part%turbvelw
-    endif
-    if (well_mixed_test) then
-      ! Reflect off top boundary at 1.5xhbl for well mixed test
-      if (part%zmetres > 1.5 * part%hbl) then
-        part%zmetres = 3.0 * part%hbl - part%zmetres
-        part%turbvelw = -part%turbvelw
-      endif
-    endif
-  endif
-
+  call apply_vertical_diffusion(part, part%turbvelw * sigw * part%ptstep)
 end subroutine langevin_thomson_lr
-
-subroutine langevin_lr_above_bl(part, pextra, dt_remaining, adaptive)
-  use particleML, only: extraParticle, Particle
-  implicit none
-
-  type(Particle), intent(inout) :: part
-  type(extraParticle), intent(inout) :: pextra
-
-  real, intent(in) :: dt_remaining
-  logical, intent(in) :: adaptive
-
-  ! turbulence factors for the troposphere
-  real, parameter :: ku_trop = 18.75
-  real, parameter :: kz_trop = 1.0
-
-  real :: delz
-
-  call set_turbulence_timestep(part, dt_remaining, adaptive, .false.)
-
-  if (nrand+2.gt.max_rands) nrand=1
-  part%turbvelu=rands(nrand)*sqrt(2.*ku_trop/part%ptstep)
-  part%turbvelv=rands(nrand+1)*sqrt(2.*ku_trop/part%ptstep) 
-  part%turbvelw=rands(nrand+2)*sqrt(2.*kz_trop/part%ptstep)
-  nrand=nrand+3
-
-  delz = part%turbvelw * part%ptstep
-  part%zmetres = part%zmetres + delz
-
-  if (part%zmetres < part%hbl) then ! Reflect from top of BL
-    part%zmetres = 2.0 * part%hbl - part%zmetres
-    part%turbvelw = -part%turbvelw
-  endif
-
-end subroutine langevin_lr_above_bl
 
 subroutine rdm_variable(part, pextra, dt_remaining, adaptive)
   use particleML, only: extraParticle, Particle
@@ -840,24 +660,8 @@ subroutine rdm_variable(part, pextra, dt_remaining, adaptive)
 
   real :: sigu, sigv, sigw, tlu, tlv, tlw
   real :: ku, kv, kz, dkdz, dsigw2dz, dsigwdz
-  real :: delz
-
-  if (part%zmetres.lt.part%hbl) then
-    call turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, ku, kv, kz, dkdz, &
-                        dsigw2dz, dsigwdz, part, pextra)
-  else
-    sigu = 0.25
-    sigv = 0.25
-    sigw = 0.1
-    tlu = 300
-    tlv = 300
-    tlw = 100
-    dKdz = 0.0
-    dsigwdz = 0.0
-    Ku = sigu**2 * tlu
-    Kv = ku
-    Kz = sigw**2 * tlw
-  endif
+  call turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, ku, kv, kz, dkdz, &
+                     dsigw2dz, dsigwdz, part, pextra)
 
   part%k = Kz
   part%dkdz = dkdz
@@ -871,63 +675,8 @@ subroutine rdm_variable(part, pextra, dt_remaining, adaptive)
   part%turbvelw = dKdz + sqrt(2.0*(Kz)/part%ptstep) * rands(nrand+2)
   nrand = nrand + 3
 
-  delz = part%turbvelw * part%ptstep
-  part%zmetres = part%zmetres + delz
-
-  if (reflecting_top) then
-    ! Reflect from both ground and ABL top
-    do while (part%zmetres < 0.0 .or. part%zmetres > part%hbl)
-      if (part%zmetres < 0.0) then
-        part%zmetres = -part%zmetres
-      else if (part%zmetres > part%hbl) then
-        part%zmetres = 2.0 * part%hbl - part%zmetres
-      endif
-    end do
-  else
-    if (part%zmetres < 0.0) then ! reflection at ground
-      part%zmetres = -part%zmetres
-    endif
-    if (well_mixed_test) then
-      if (part%zmetres > 1.5 * part%hbl) then
-        part%zmetres = 3.0 * part%hbl - part%zmetres
-      endif
-    endif
-  endif
-
+  call apply_vertical_diffusion(part, part%turbvelw * part%ptstep)
 end subroutine rdm_variable
-
-subroutine rdm_variable_above_bl(part, pextra, dt_remaining, adaptive)
-
-  USE particleML, only: extraParticle, Particle
-
-  !> particle with information
-  type(Particle), intent(inout)  :: part
-  !> extra information regarding the particle 
-  type(extraParticle), intent(inout) :: pextra
-
-  real, intent(in) :: dt_remaining
-  logical, intent(in) :: adaptive
-
-  ! turbulence factors for the troposphere
-  real, parameter :: ku_trop = 18.75
-  real, parameter :: kz_trop = 1.0
-  real :: delz
-
-  call set_turbulence_timestep(part, dt_remaining, adaptive, .true.)
-
-  if (nrand+2.gt.max_rands) nrand=1
-  part%turbvelu=rands(nrand)*sqrt(2.*ku_trop/part%ptstep)
-  part%turbvelv=rands(nrand+1)*sqrt(2.*ku_trop/part%ptstep) 
-  part%turbvelw=rands(nrand+2)*sqrt(2.*kz_trop/part%ptstep)
-  nrand=nrand+3
-
-  delz = part%turbvelw * part%ptstep
-  part%zmetres = part%zmetres + delz
-  if (part%zmetres < part%hbl) then ! Reflect from top of BL
-    part%zmetres = 2.0 * part%hbl - part%zmetres
-  endif
-   
-end subroutine rdm_variable_above_bl
 
 subroutine fixed_k_within_bl(part)
   USE particleML, only: extraParticle, Particle
@@ -1208,7 +957,7 @@ subroutine calc_turb_params_tke(i, j, k, sigu, sigv, sigw, tlu , tlv, tlw)
 end subroutine calc_turb_params_tke
 
 subroutine diffusion_fields
-  use snapfldML, only: ps_io, hbl_io, surface_stress, hflux, tv, obukhov_l_io, u_star_io, w_star_io, tv
+  use snapfldML, only: ps_io, hbl_io, surface_stress, hflux, tv, obukhov_l_io, u_star_io, w_star_io
   use snapdimML, only: nx, ny
   use, intrinsic :: ieee_arithmetic
 
@@ -1246,40 +995,33 @@ subroutine diffusion_fields
 end subroutine diffusion_fields
 
 subroutine air_density
-  use snapfldML, only: spec_humid, ps_io, hlevel_io, t2, rho_io, rhograd_io, pressures, tv
+  use snapfldML, only: spec_humid, ps_io, hlevel_io, t_io, rho_io, rhograd_io, pressures, tv
   use snapdimML, only: nx, ny, nk
   use snapgrdML, only: alevel, blevel
+  use snaptabML, only: t2thetafac
 
   real, parameter :: r = 287.0
 
   integer :: i, j, k
+  real :: p
 
-  ! Compute virtual temperature where defined (k >= 2)
-  tv = t2 * (1.0 + 0.608 * spec_humid)
-
-  ! Surface virtual temperature is undefined so copy from level 2
-  do j = 1, ny
-    do i = 1, nx
-      tv(i,j,1) = tv(i,j,2)
-    end do
-  end do
-
-  ! Compute pressure at full levels (including the surface level)
-  do j = 1, ny
-    do i = 1, nx
-      do k = 1, nk
-        pressures(i,j,k) = alevel(k) * 100 + blevel(k) * ps_io(i,j) * 100.0
-      end do
-    end do
-  end do
-
-  ! Density 
-  do j = 1, ny
-    do i = 1, nx
-      do k = 2, nk
+  ! Convert incoming potential temperature back to absolute temperature.
+  do k = 2, nk
+    do j = 1, ny
+      do i = 1, nx
+        p = alevel(k) + blevel(k) * ps_io(i,j)
+        pressures(i,j,k) = 100.0 * p
+        tv(i,j,k) = t_io(i,j,k) / t2thetafac(p) * (1.0 + 0.608 * spec_humid(i,j,k))
         rho_io(i,j,k) = pressures(i,j,k) / (r * tv(i,j,k))
       end do
-      ! Fill synthetic surface 
+    end do
+  end do
+
+  ! Use the lowest atmospheric level for synthetic surface thermodynamics.
+  do j = 1, ny
+    do i = 1, nx
+      pressures(i,j,1) = 100.0 * (alevel(1) + blevel(1) * ps_io(i,j))
+      tv(i,j,1) = tv(i,j,2)
       rho_io(i,j,1) = rho_io(i,j,2)
     end do
   end do
@@ -1299,6 +1041,7 @@ subroutine air_density
     do i = 1, nx
       rhograd_io(i,j,2) = (rho_io(i,j,3) - rho_io(i,j,2)) &
                        / (hlevel_io(i,j,3) - hlevel_io(i,j,2))
+      rhograd_io(i,j,1) = rhograd_io(i,j,2)
     end do
   end do
 
@@ -1435,7 +1178,7 @@ subroutine metres_to_eta(part)
 
 end subroutine metres_to_eta
 
-subroutine set_turbulence_timestep(part, dt_remaining, adaptive, rdm)
+subroutine set_turbulence_timestep(part, dt_remaining, adaptive, rdm, velocity_scale)
   use particleML, only: Particle
   implicit none
 
@@ -1443,15 +1186,20 @@ subroutine set_turbulence_timestep(part, dt_remaining, adaptive, rdm)
   real, intent(in) :: dt_remaining
   logical, intent(in) :: adaptive
   logical, intent(in) :: rdm
+  real, intent(in), optional :: velocity_scale
+  real :: scale
 
   if (adaptive) then
     if (rdm) then
       ! RDM time step restriction
-      part%ptstep = (part%k/(2*part%dkdz)**2) * 0.10
+      part%ptstep = dt_remaining
+      if (part%dkdz /= 0.0) part%ptstep = (part%k/(2*part%dkdz)**2) * 0.10
     else
       ! Langevin time step restriction
+      scale = part%sigw
+      if (present(velocity_scale)) scale = velocity_scale
       part%ptstep = min(part%tlw, &
-                      part%hbl / max(2.0 * abs(part%turbvelw * part%sigw), 1.e-5), &
+                      part%hbl / max(2.0 * abs(part%turbvelw * scale), 1.e-5), &
                       0.5 / max(abs(part%dsigwdz), 1.e-6)) * 0.10
     endif
     part%ptstep = max(part%ptstep, dt_min)

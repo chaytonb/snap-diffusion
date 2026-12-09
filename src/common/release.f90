@@ -432,6 +432,7 @@ subroutine release(istep,nsteph,tf1,tf2,tnow,ierror)
               pdata(npart)%x= x+dx
               pdata(npart)%y= y+dy
               pdata(npart)%z= vlev
+              pdata(npart)%langevin_initialized = .false.
               rad_ = pdata(npart)%set_rad(pbq(m))
               pdata(npart)%grv= 0
               pdata(npart)%icomp = run_comp(m)%to_defined
@@ -473,6 +474,7 @@ subroutine release(istep,nsteph,tf1,tf2,tnow,ierror)
             pdata(npart)%x= x
             pdata(npart)%y= y
             pdata(npart)%z= vlev
+            pdata(npart)%langevin_initialized = .false.
             rad_ =  pdata(npart)%set_rad(pbq(m))
             pdata(npart)%icomp = run_comp(m)%to_defined
           !..an unique particle identifier (for testing...)

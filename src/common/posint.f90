@@ -17,6 +17,13 @@ module posintML
     interp = c1*a00 + c2*a10 + c3*a01 + c4*a11
   end function interp
 
+  pure real function vertical_fraction(z, z_lower, z_upper) result(frac)
+    real, intent(in) :: z, z_lower, z_upper
+
+    frac = 0.0
+    if (z_upper /= z_lower) frac = max(0.0, min(1.0, (z - z_lower) / (z_upper - z_lower)))
+  end function vertical_fraction
+
 
 !> Purpose:  Interpolation of boundary layer top and height
 !>           and precipitation intensity to particle positions
@@ -116,23 +123,13 @@ subroutine posint_vert(part, pextra, uprof, vprof, wprof, rhoprof, rhogradprof, 
   real, intent(in) :: uprof(:), vprof(:), wprof(:), rhoprof(:), rhogradprof(:)
   integer, intent(in) :: k
   
-  real :: particle_z, below_level, above_level, frac
+  real :: frac
   integer :: i,j
 
-  particle_z = part%zmetres
   i = part%x
   j = part%y
 
-  below_level = hlevel2(i, j, k)
-  above_level = hlevel2(i, j, k+1)
-
-  if (above_level /= below_level) then
-    frac = (particle_z - below_level) / (above_level - below_level)
-  else
-    frac = 0.0
-  end if
-
-  frac = max(0.0, min(1.0, frac))
+  frac = vertical_fraction(part%zmetres, hlevel2(i, j, k), hlevel2(i, j, k+1))
 
   ! interpolate fields linearly at vertical position
   pextra%u = uprof(k) * (1.0-frac) + uprof(k+1) * frac
@@ -210,7 +207,7 @@ subroutine vert_interpol_rho_only(part, pextra, rt1, rt2)
   real, intent(in) :: rt1
   real, intent(in) :: rt2
   
-  real :: particle_z, below_level, above_level, frac
+  real :: frac
   integer :: i,j,k
   real :: dx,dy,c1,c2,c3,c4
   real :: rho_below, rho_above, rhograd_below, rhograd_above
@@ -230,16 +227,7 @@ subroutine vert_interpol_rho_only(part, pextra, rt1, rt2)
   end do
   k = max(1, min(k, nk-1))
 
-  below_level = hlevel2(i, j, k)
-  above_level = hlevel2(i, j, k+1)
-
-  if (above_level /= below_level) then
-    frac = (particle_z - below_level) / (below_level)
-  else
-    frac = 0.0
-  end if
-
-  frac = max(0.0, min(1.0, frac))
+  frac = vertical_fraction(part%zmetres, hlevel2(i, j, k), hlevel2(i, j, k+1))
 
   ! Interpolate horizontally and in time
   ! .. air density

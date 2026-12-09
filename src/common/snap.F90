@@ -1134,7 +1134,7 @@ contains
     use snapparML, only: GRAV_TYPE_UNDEFINED, GRAV_TYPE_OFF, GRAV_TYPE_FIXED
     use rwalkML, only: diffusion_b => b, diffusion_a_in_bl => a_in_bl, diffusion_a_above_bl => a_above_bl, &
                        bl_definition, diffusion_scheme, entrainment_scheme, turb_homogeneous, &
-                       well_mixed_test, density_correction, langevin_switch
+                       well_mixed_test, density_correction, langevin_switch, reflecting_top_configured
 
     !> Open file unit
     integer, intent(in) :: snapinput_unit
@@ -1346,9 +1346,11 @@ contains
       case ('reflecting.top.on')
         !..switch for reflecting at top of bl
         reflecting_top = .TRUE.
+        reflecting_top_configured = .TRUE.
       case ('reflecting.top.off')
         !..switch for reflecting at top of bl
         reflecting_top = .FALSE.
+        reflecting_top_configured = .TRUE.
       case ('integration.method')
         if (.not. has_value) goto 12
         read(cinput(pname_start:pname_end),*) integration_method

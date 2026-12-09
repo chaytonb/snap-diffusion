@@ -114,7 +114,7 @@ release.o: ../common/release.f90 particleML.o snapgrdML.o snapfldML.o snapparML.
 	${F77} -c ${F77FLAGS} $(INCLUDES) $<
 rmpart.o: ../common/rmpart.f90 particleML.o snapgrdML.o snapparML.o snapdimML.o decay.o release.o
 	${F77} -c ${F77FLAGS} $(INCLUDES) $<
-rwalk.o: ../common/rwalk.f90 particleML.o snapgrdML.o snapparML.o
+rwalk.o: ../common/rwalk.f90 particleML.o snapgrdML.o snapdimML.o snapfldML.o snaptabML.o init_random_seed.o
 	${F77} -c ${F77FLAGS} $(INCLUDES) $<
 snapmetML.o: ../common/snapmetML.f90 snapfilML.o
 	${F77} -c ${F77FLAGS} $<
