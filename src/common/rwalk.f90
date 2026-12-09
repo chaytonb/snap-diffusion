@@ -329,11 +329,10 @@ subroutine turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, &
   real, intent(out) :: ku, kv, kz, dkdz
   real, intent(out) :: dsigw2dz, dsigwdz
 
-  real, parameter :: c         = 3.0 ! Kolmogorov parameter
   real, parameter :: kappa     = 0.4 ! Von Karman constant
   real, parameter :: sigu_min  = 0.25
   real, parameter :: sigw_min  = 0.1
-  real, parameter :: eps_min   = 1.0e-5
+  real, parameter :: eps_min   = 1.0e-6
   real, parameter :: tlu_min   = 20.0
   real, parameter :: tlw_min   = 20.0
   real, parameter :: ku_ft     = 18.75
@@ -346,12 +345,14 @@ subroutine turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, &
   real :: ol
   real :: z
   real :: h
+  real :: c ! Kolmogorov parameter
 
   real :: sigw2
   real :: eps
   real :: depsdz
-
   real :: dtlw_dz
+
+  logical :: zeta_clipped
 
   ust = pextra%ust
   wst = pextra%wst
@@ -372,7 +373,8 @@ subroutine turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, &
   endif
 
   zeta = z / h
-  zeta = max(1e-3, min(0.999, zeta))
+  zeta_clipped = (zeta <= 1.0e-3 .or. zeta >= 0.999)
+  zeta = max(1.0e-3, min(0.999, zeta))
 
   z_eff = h * zeta
 
@@ -380,6 +382,9 @@ subroutine turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, &
      !============================================================
      ! Unstable boundary layer
      !============================================================
+
+     c = 2.1 * log10(3 * abs(ol)) - 1.5
+     c = min(max(c, 1.0), 5.0)
 
      sigu = sqrt(0.4 * wst**2 &
           + 4.0 * ust**2 * (1.0 - zeta)**1.5)
@@ -404,6 +409,8 @@ subroutine turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, &
      ! Stable boundary layer
      !============================================================
 
+     c = 5.0
+
      sigu = 2.0 * ust * (1.0 - zeta)**0.75
 
      sigw2 = (1.3 * ust * (1.0 - zeta)**0.75)**2
@@ -419,6 +426,11 @@ subroutine turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, &
 
   endif
 
+  if (zeta_clipped) then
+     dsigw2dz = 0.0
+     depsdz = 0.0
+  endif
+
   if (eps < eps_min) then
      eps = eps_min
      depsdz = 0.0
@@ -428,7 +440,7 @@ subroutine turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, &
   tlu = 2.0 * sigu**2 / (c * eps)
   tlv = tlu
   tlw = 2.0 * sigw2 / (c * eps)
-  dtlw_dz = tlw * (dsigw2dz / sigw2 - depsdz / eps)
+  dtlw_dz = 2.0 / (c * eps) * (dsigw2dz - sigw2 * depsdz / eps)
 
   ! Clip sigmaw
   if (sigw2 < sigw_min**2) then
@@ -440,28 +452,30 @@ subroutine turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, &
   sigu = max(sigu_min, sigu)
   sigv = sigu
 
+  ! Calculate sigw values
+  sigw = sqrt(sigw2)
+  dsigwdz = 0.5 * dsigw2dz / sigw
+
   ! Floor lagrangian timescales and derivative
-  tlu = max(tlu_min, tlu, ku_ft / sigu**2)
+  tlu = max(tlu_min, tlu)
   tlv = tlu
   if (tlw < tlw_min) then
      tlw = tlw_min
      dtlw_dz = 0.0
   endif
-  if (tlw < kz_ft / sigw2) then
-     tlw = kz_ft / sigw2
-     dtlw_dz = -kz_ft * dsigw2dz / sigw2**2  ! gives dK/dz = 0 by cancelling out
-  endif
-
-  ! Calculate final sigw values
-  sigw = sqrt(sigw2)
-  dsigwdz = 0.5 * dsigw2dz / sigw
 
   ! Diffusivities
-  ku = sigu**2 * tlu
-  kv = sigv**2 * tlv
+  ku = max(ku_ft, sigu**2 * tlu)
+  kv = max(ku_ft, sigv**2 * tlv)
   kz = sigw2 * tlw
   ! Product rule
   dkdz = tlw * dsigw2dz + sigw2 * dtlw_dz
+
+  ! Apply the Kz floor 
+  if (kz <= kz_ft) then
+    kz = kz_ft
+    dkdz = 0.0
+  endif
 
 end subroutine turb_profiles
 
@@ -629,8 +643,18 @@ subroutine langevin_leggraup_lr(part, pextra, dt_remaining, adaptive)
     density_corr = 0
   endif
 
-  call turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, ku, kv, kz, dkdz, &
-                    dsigw2dz, dsigwdz, part, pextra)
+  if (part%zmetres.lt.part%hbl) then
+    call turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, ku, kv, kz, dkdz, &
+                        dsigw2dz, dsigwdz, part, pextra)
+  else
+    sigu = 0.25
+    sigv = 0.25
+    sigw = 0.1
+    dsigwdz = 0.0
+    tlu = 300
+    tlv = 300
+    tlw = 100
+  endif
 
   part%tlw = tlw
   part%sigw = sigw
