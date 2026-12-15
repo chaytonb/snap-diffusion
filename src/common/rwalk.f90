@@ -278,6 +278,8 @@ subroutine turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, &
   real :: depsdz
   real :: dtlw_dz
 
+  logical :: zeta_clipped
+
   if (part%zmetres > part%hbl .or. part%hbl <= 0.0) then
     sigu = sigu_min
     sigv = sigu_min
@@ -293,8 +295,6 @@ subroutine turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, &
     dsigwdz = 0.0
     return
   endif
-
-  logical :: zeta_clipped
 
   ust = pextra%ust
   wst = pextra%wst
