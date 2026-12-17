@@ -31,7 +31,7 @@ subroutine step_adaptive_loop(part, pextra, tnow, tstep, rt1, rt2, tf1, tf2)
   USE posintML, only: posint_newlevel, posint_vert, calculate_gradient_profiles
   USE snapfldML, only: hlevel2
   USE rwalkML, only: turbulence_master, well_mixed_test, scheme_is_tke, &
-                     scheme_uses_adaptive_above_bl
+                     scheme_uses_adaptive_above_bl, invalidate_langevin_velocity_above_bl
   USE forwrdML, only: forwrd
   USE snapdimML, only: nk
 
@@ -94,6 +94,7 @@ subroutine step_adaptive_loop(part, pextra, tnow, tstep, rt1, rt2, tf1, tf2)
         vx = vx + part%ptstep * (pextra%v + part%turbvelv)
         ! Apply vertical advection
         part%zmetres = max(part%zmetres + pextra%w * part%ptstep, 0.5)
+        call invalidate_langevin_velocity_above_bl(part)
       endif
 
       t_local = t_local + part%ptstep
@@ -118,6 +119,7 @@ subroutine step_adaptive_loop(part, pextra, tnow, tstep, rt1, rt2, tf1, tf2)
         vx = vx + part%ptstep * (pextra%v + part%turbvelv)
         part%zmetres = part%zmetres + pextra%w * part%ptstep
         part%zmetres = max(part%zmetres, 0.0)
+        call invalidate_langevin_velocity_above_bl(part)
      endif
   endif
 
@@ -131,7 +133,8 @@ end subroutine step_adaptive_loop
 subroutine step_standard_single(part, pextra, tnow, tstep, rt1, rt2, tf1, tf2)
 
   USE forwrdML, only: forwrd
-  USE rwalkML, only: turbulence_master, well_mixed_test, diffusion_in_metres, density_correction
+  USE rwalkML, only: turbulence_master, well_mixed_test, diffusion_in_metres, density_correction, &
+                     invalidate_langevin_velocity_above_bl
   USE particleML, only: extraParticle, Particle
   USE posintML, only: vert_interpol_rho_only
 
@@ -159,6 +162,7 @@ subroutine step_standard_single(part, pextra, tnow, tstep, rt1, rt2, tf1, tf2)
     ! Apply vertical advection
     part%zmetres = part%zmetres + pextra%w * part%ptstep
     part%zmetres = max(part%zmetres, 1e-3)
+    call invalidate_langevin_velocity_above_bl(part)
   endif
 
 end subroutine step_standard_single

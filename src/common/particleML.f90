@@ -46,7 +46,7 @@ module particleML
         real         :: zmetres
         !> forbidden state flag
         integer      :: icbt=1
-        !> Whether the first Langevin step has sampled a turbulent velocity
+        !> Whether the stored turbulent velocity is valid for an in-layer Langevin step
         logical      :: langevin_initialized = .false.
         !> sigma/eta at top of boundary layer
         real           :: tbl

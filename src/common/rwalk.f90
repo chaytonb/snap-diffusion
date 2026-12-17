@@ -16,7 +16,7 @@
 ! along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 module rwalkML
-  USE iso_fortran_env, only: real64, int32
+  USE iso_fortran_env, only: real64, int64
 
   implicit none
   private
@@ -35,10 +35,12 @@ module rwalkML
   real(real64), parameter :: labove = 0.03 ! Standard l-eta above the mixing layer
   real(real64), parameter :: entrainment = 0.1 ! Entrainment zone = 10%*h
   real, parameter :: dt_min = 1.0 ! minimum timestep size for adaptive timestepping
+  real, parameter :: free_troposphere_kh = 1.25, free_troposphere_kz = 0.2 ! m^2/s
 
   ! Values for random number generation
-  integer(int32), parameter :: max_rands=10000000
-  integer(int32) :: nrand=1
+  integer, parameter :: max_draws = 3333333
+  integer, parameter :: max_rands = 3*max_draws + 1
+  integer(int64) :: next_draw = 0
   real :: rands(max_rands) ! initialise array to store random numbers
 
   real(real64), save, public :: a_in_bl = 0.5
@@ -72,7 +74,7 @@ module rwalkML
   character(len=64), save, public :: integration_method = ''
 
   public rwalk_init, diffusion_fields, air_density, turbulence_master, eta_to_metres, &
-         metres_to_eta, write_bin_edges
+         metres_to_eta, write_bin_edges, invalidate_langevin_velocity_above_bl
 
   contains
 
@@ -94,6 +96,7 @@ subroutine rwalk_init(timestep)
   ! If diffusion scheme not default SNAP, then generate normally distributed random nums
   if (diffusion_scheme_id /= 0) then
     call generate_normal_randoms(rands, max_rands)
+    next_draw = 0
   endif
 
 end subroutine
@@ -111,6 +114,13 @@ subroutine turbulence_master(part,pextra, dt_remaining, adaptive)
   real, intent(in) :: dt_remaining
   logical, intent(in) :: adaptive
 
+  if (diffusion_scheme_id == 3 .or. diffusion_scheme_id == 5) then
+    if (.not. inside_boundary_layer(part)) then
+      call diffuse_above_bl(part, dt_remaining)
+      return
+    endif
+  endif
+
   if (diffusion_scheme_id == 5) then
     call rdm_variable(part, pextra, dt_remaining, adaptive)
   elseif (diffusion_scheme_id == 3) then
@@ -121,6 +131,7 @@ subroutine turbulence_master(part,pextra, dt_remaining, adaptive)
     else
       call langevin_thomson_lr(part, pextra, dt_remaining, adaptive)
     endif
+    call invalidate_langevin_velocity_above_bl(part)
   elseif (diffusion_scheme_id == 6) then
     call tke_diffusion(part, pextra, dt_remaining, adaptive)
   ! elseif (diffusion_scheme_id == 7) then
@@ -254,8 +265,6 @@ subroutine turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, &
   real, parameter :: eps_min   = 1.0e-6
   real, parameter :: tlu_min   = 20.0
   real, parameter :: tlw_min   = 20.0
-  real, parameter :: tlu_ft   = 300.0
-  real, parameter :: tlw_ft   = 100.0
 
   real :: zeta
   real :: z_eff
@@ -272,22 +281,6 @@ subroutine turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, &
   real :: dtlw_dz
 
   logical :: zeta_clipped
-
-  if (part%zmetres > part%hbl .or. part%hbl <= 0.0) then
-    sigu = sigu_min
-    sigv = sigu_min
-    sigw = sigw_min
-    tlu = tlu_ft 
-    tlv = tlu
-    tlw = tlw_ft
-    ku = tlu * sigu ** 2
-    kv = ku
-    kz = tlw * sigw ** 2
-    dkdz = 0.0
-    dsigw2dz = 0.0
-    dsigwdz = 0.0
-    return
-  endif
 
   ust = pextra%ust
   wst = pextra%wst
@@ -408,20 +401,49 @@ subroutine turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, &
 
 end subroutine turb_profiles
 
+pure logical function inside_boundary_layer(part)
+  use particleML, only: Particle
+  type(Particle), intent(in) :: part
+
+  inside_boundary_layer = part%hbl > 0.0 .and. part%zmetres <= part%hbl
+end function inside_boundary_layer
+
+pure subroutine invalidate_langevin_velocity_above_bl(part)
+  use particleML, only: Particle
+  type(Particle), intent(inout) :: part
+
+  if (part%langevin_initialized) then
+    if (.not. inside_boundary_layer(part)) part%langevin_initialized = .false.
+  endif
+end subroutine invalidate_langevin_velocity_above_bl
+
+function normal_draws() result(draws)
+  real :: draws(3)
+  integer(int64) :: draw
+  integer :: first
+
+  !$omp atomic capture
+  draw = next_draw
+  next_draw = next_draw + 1
+  !$omp end atomic
+  first = 1 + 3 * modulo(draw, int(max_draws, int64))
+  draws = rands(first:first+2)
+end function normal_draws
+
 subroutine initialize_langevin_velocity(part, sigu, sigv, sigw_scale)
   use particleML, only: Particle
 
   type(Particle), intent(inout) :: part
   real, intent(in) :: sigu, sigv, sigw_scale
+  real :: draws(3)
 
   if (part%langevin_initialized) return
 
   ! Thomson stores w'/sigma_w; Legg-Raupach stores w' in m/s.
-  if (nrand+2 > max_rands) nrand = 1
-  part%turbvelu = sigu * rands(nrand)
-  part%turbvelv = sigv * rands(nrand+1)
-  part%turbvelw = sigw_scale * rands(nrand+2)
-  nrand = nrand + 3
+  draws = normal_draws()
+  part%turbvelu = sigu * draws(1)
+  part%turbvelv = sigv * draws(2)
+  part%turbvelw = sigw_scale * draws(3)
   part%langevin_initialized = .true.
 end subroutine initialize_langevin_velocity
 
@@ -490,6 +512,7 @@ subroutine langevin_thomson_em(part, pextra, dt_remaining, adaptive)
   real :: ku, kv, kz, dkdz, dsigw2dz, dsigwdz
   real :: dttlu, dttlv, dttlw
   real :: density_corr
+  real :: draws(3)
 
   if (density_correction) then
     density_corr = pextra%rhograd/pextra%rho
@@ -513,12 +536,11 @@ subroutine langevin_thomson_em(part, pextra, dt_remaining, adaptive)
   dttlw = part%ptstep/tlw
 
   ! Calculate turbulent velocities
-  if (nrand+2.gt.max_rands) nrand=1
-  part%turbvelu = (1.0-dttlu) * part%turbvelu + rands(nrand) * sigu * sqrt(2.0*dttlu)
-  part%turbvelv = (1.0-dttlv) * part%turbvelv + rands(nrand+1) * sigv * sqrt(2.0*dttlv)
+  draws = normal_draws()
+  part%turbvelu = (1.0-dttlu) * part%turbvelu + draws(1) * sigu * sqrt(2.0*dttlu)
+  part%turbvelv = (1.0-dttlv) * part%turbvelv + draws(2) * sigv * sqrt(2.0*dttlv)
   part%turbvelw = (1.0-dttlw) * part%turbvelw + part%ptstep*(dsigwdz+density_corr*sigw) &
-                  + sqrt(2.0*dttlw)*rands(nrand+2)
-  nrand = nrand + 3
+                  + sqrt(2.0*dttlw)*draws(3)
 
   call apply_vertical_diffusion(part, part%turbvelw * sigw * part%ptstep)
 end subroutine langevin_thomson_em
@@ -538,6 +560,7 @@ subroutine langevin_leggraup_lr(part, pextra, dt_remaining, adaptive)
   real :: ru, rv, rw
   real :: dttlu, dttlv, dttlw
   real :: density_corr
+  real :: draws(3)
 
   if (density_correction) then
     density_corr = pextra%rhograd/pextra%rho
@@ -545,18 +568,8 @@ subroutine langevin_leggraup_lr(part, pextra, dt_remaining, adaptive)
     density_corr = 0
   endif
 
-  if (part%zmetres.lt.part%hbl) then
-    call turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, ku, kv, kz, dkdz, &
-                        dsigw2dz, dsigwdz, part, pextra)
-  else
-    sigu = 0.25
-    sigv = 0.25
-    sigw = 0.1
-    dsigwdz = 0.0
-    tlu = 300
-    tlv = 300
-    tlw = 100
-  endif
+  call turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, ku, kv, kz, dkdz, &
+                     dsigw2dz, dsigwdz, part, pextra)
 
   part%tlw = tlw
   part%sigw = sigw
@@ -573,13 +586,12 @@ subroutine langevin_leggraup_lr(part, pextra, dt_remaining, adaptive)
   rv = exp(-dttlv)
   rw = exp(-dttlw)
 
-  if (nrand+2 .gt. max_rands) nrand = 1
-  part%turbvelu = ru * part%turbvelu + rands(nrand) * sigu * sqrt(1.0-ru**2)
-  part%turbvelv = rv * part%turbvelv + rands(nrand+1) * sigv * sqrt(1.0-rv**2)
+  draws = normal_draws()
+  part%turbvelu = ru * part%turbvelu + draws(1) * sigu * sqrt(1.0-ru**2)
+  part%turbvelv = rv * part%turbvelv + draws(2) * sigv * sqrt(1.0-rv**2)
   part%turbvelw = rw * part%turbvelw &
                 + tlw * (1.0 - rw) * (dsigw2dz + density_corr * sigw**2) &
-                + sqrt(1.0 - rw**2) * sigw * rands(nrand+2)
-  nrand = nrand + 3
+                + sqrt(1.0 - rw**2) * sigw * draws(3)
 
   call apply_vertical_diffusion(part, part%turbvelw * part%ptstep)
 end subroutine langevin_leggraup_lr
@@ -599,6 +611,7 @@ subroutine langevin_thomson_lr(part, pextra, dt_remaining, adaptive)
   real :: ru, rv, rw
   real :: dttlu, dttlv, dttlw
   real :: density_corr
+  real :: draws(3)
 
   if (density_correction) then
     density_corr = pextra%rhograd/pextra%rho
@@ -624,13 +637,12 @@ subroutine langevin_thomson_lr(part, pextra, dt_remaining, adaptive)
   rv = exp(-dttlv)
   rw = exp(-dttlw)
 
-  if (nrand+2 .gt. max_rands) nrand = 1
-  part%turbvelu = ru * part%turbvelu + rands(nrand) * sigu * sqrt(1.0-ru**2)
-  part%turbvelv = rv * part%turbvelv + rands(nrand+1) * sigv * sqrt(1.0-rv**2)
+  draws = normal_draws()
+  part%turbvelu = ru * part%turbvelu + draws(1) * sigu * sqrt(1.0-ru**2)
+  part%turbvelv = rv * part%turbvelv + draws(2) * sigv * sqrt(1.0-rv**2)
   part%turbvelw = rw * part%turbvelw &
                 + tlw * (1.0 - rw) * (dsigwdz + density_corr * sigw) &
-                + sqrt(1.0 - rw**2) * rands(nrand+2)
-  nrand = nrand + 3
+                + sqrt(1.0 - rw**2) * draws(3)
 
   call apply_vertical_diffusion(part, part%turbvelw * sigw * part%ptstep)
 end subroutine langevin_thomson_lr
@@ -656,14 +668,37 @@ subroutine rdm_variable(part, pextra, dt_remaining, adaptive)
   ! Based on turbulence parameters, calculate size of integration time step
   call set_turbulence_timestep(part, dt_remaining, adaptive, .true.)
 
-  if (nrand+2 .gt. max_rands) nrand = 1
-  part%turbvelu = sqrt(2.0*(Ku)/part%ptstep) * rands(nrand)
-  part%turbvelv = sqrt(2.0*(Kv)/part%ptstep) * rands(nrand+1)
-  part%turbvelw = dKdz + sqrt(2.0*(Kz)/part%ptstep) * rands(nrand+2)
-  nrand = nrand + 3
+  call random_displacement_step(part, ku, kv, kz, dkdz)
+end subroutine rdm_variable
+
+subroutine diffuse_above_bl(part, dt_remaining)
+  use particleML, only: Particle
+
+  type(Particle), intent(inout) :: part
+  real, intent(in) :: dt_remaining
+
+  part%ptstep = dt_remaining
+  part%k = free_troposphere_kz
+  part%dkdz = 0.0
+  ! These effective velocities represent independent displacements, not Langevin state.
+  part%langevin_initialized = .false.
+  call random_displacement_step(part, free_troposphere_kh, free_troposphere_kh, free_troposphere_kz, 0.0)
+end subroutine diffuse_above_bl
+
+subroutine random_displacement_step(part, ku, kv, kz, dkdz)
+  use particleML, only: Particle
+
+  type(Particle), intent(inout) :: part
+  real, intent(in) :: ku, kv, kz, dkdz
+  real :: draws(3)
+
+  draws = normal_draws()
+  part%turbvelu = sqrt(2.0*ku/part%ptstep) * draws(1)
+  part%turbvelv = sqrt(2.0*kv/part%ptstep) * draws(2)
+  part%turbvelw = dkdz + sqrt(2.0*kz/part%ptstep) * draws(3)
 
   call apply_vertical_diffusion(part, part%turbvelw * part%ptstep)
-end subroutine rdm_variable
+end subroutine random_displacement_step
 
 
 subroutine tke_diffusion(part, pextra, dt_remaining, adaptive)
@@ -684,6 +719,7 @@ subroutine tke_diffusion(part, pextra, dt_remaining, adaptive)
   real :: ru, rv, rw
   real :: delz, rhoaux
   real :: dttlw
+  real :: draws(3)
 
   i = part%x
   j = part%y
@@ -704,14 +740,14 @@ subroutine tke_diffusion(part, pextra, dt_remaining, adaptive)
 
   dttlw = part%ptstep/tlw
 
-  if (nrand+2.gt.max_rands) nrand=1
+  draws = normal_draws()
 
   ! Vertical turbulence
   if (dttlw.lt..5) then
-    part%turbvelw = (1.-dttlw)*part%turbvelw+rands(nrand)*sqrt(2.*dttlw)+part%ptstep*rhoaux*sigw
+    part%turbvelw = (1.-dttlw)*part%turbvelw+draws(1)*sqrt(2.*dttlw)+part%ptstep*rhoaux*sigw
   else
       rw = exp(-dttlw)
-    part%turbvelw = rw*part%turbvelw+rands(nrand)*sqrt(1.-rw**2)+tlw*(1.-rw)*rhoaux*sigw
+    part%turbvelw = rw*part%turbvelw+draws(1)*sqrt(1.-rw**2)+tlw*(1.-rw)*rhoaux*sigw
   end if
 
   delz = part%turbvelw * sigw * part%ptstep
@@ -723,10 +759,8 @@ subroutine tke_diffusion(part, pextra, dt_remaining, adaptive)
   ! Horizontal turbulence
   ru = exp(-part%ptstep / tlu)
   rv = exp(-part%ptstep / tlv)
-  part%turbvelu = ru * part%turbvelu + rands(nrand+1) * sqrt(1.0 - ru**2) * sigu
-  part%turbvelv = rv * part%turbvelv + rands(nrand+2) * sqrt(1.0 - rv**2) * sigv
-
-  nrand = nrand + 3
+  part%turbvelu = ru * part%turbvelu + draws(2) * sqrt(1.0 - ru**2) * sigu
+  part%turbvelv = rv * part%turbvelv + draws(3) * sqrt(1.0 - rv**2) * sigv
 
 end subroutine tke_diffusion
 
