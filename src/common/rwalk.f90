@@ -121,13 +121,6 @@ subroutine turbulence_master(part,pextra, dt_remaining, adaptive)
     else
       call langevin_thomson_lr(part, pextra, dt_remaining, adaptive)
     endif
-  elseif (diffusion_scheme_id == 4) then
-    ! Check if particle within abl
-    if (part%zmetres.le.part%hbl) then
-      call fixed_k_within_bl(part)
-    else
-      call fixed_k_above_bl(part)
-    endif
   elseif (diffusion_scheme_id == 6) then
     call tke_diffusion(part, pextra, dt_remaining, adaptive)
   ! elseif (diffusion_scheme_id == 7) then
@@ -261,8 +254,8 @@ subroutine turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, &
   real, parameter :: eps_min   = 1.0e-6
   real, parameter :: tlu_min   = 20.0
   real, parameter :: tlw_min   = 20.0
-  real, parameter :: ku_ft     = 18.75
-  real, parameter :: kz_ft     = 1.0
+  real, parameter :: tlu_ft   = 300.0
+  real, parameter :: tlw_ft   = 100.0
 
   real :: zeta
   real :: z_eff
@@ -284,12 +277,12 @@ subroutine turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, &
     sigu = sigu_min
     sigv = sigu_min
     sigw = sigw_min
-    tlu = ku_ft / sigu**2
+    tlu = tlu_ft 
     tlv = tlu
-    tlw = kz_ft / sigw**2
-    ku = ku_ft
-    kv = ku_ft
-    kz = kz_ft
+    tlw = tlw_ft
+    ku = tlu * sigu ** 2
+    kv = ku
+    kz = tlw * sigw ** 2
     dkdz = 0.0
     dsigw2dz = 0.0
     dsigwdz = 0.0
@@ -406,18 +399,12 @@ subroutine turb_profiles(sigu, sigv, sigw, tlu, tlv, tlw, &
      dtlw_dz = 0.0
   endif
 
-  ! Diffusivities
-  ku = max(ku_ft, sigu**2 * tlu)
-  kv = max(ku_ft, sigv**2 * tlv)
+  ! Match the long-time diffusivities of the Langevin profiles.
+  ku = sigu**2 * tlu
+  kv = sigv**2 * tlv
   kz = sigw2 * tlw
   ! Product rule
   dkdz = tlw * dsigw2dz + sigw2 * dtlw_dz
-
-  ! Apply the Kz floor 
-  if (kz <= kz_ft) then
-    kz = kz_ft
-    dkdz = 0.0
-  endif
 
 end subroutine turb_profiles
 
@@ -678,70 +665,6 @@ subroutine rdm_variable(part, pextra, dt_remaining, adaptive)
   call apply_vertical_diffusion(part, part%turbvelw * part%ptstep)
 end subroutine rdm_variable
 
-subroutine fixed_k_within_bl(part)
-  USE particleML, only: extraParticle, Particle
-
-  !> particle with information
-  type(Particle), intent(inout) :: part
-
-  ! Locals
-  real :: rnd(1)
-  integer, parameter :: hor_diffu = 5300 ! m^2 s^-1 (BL horizontal diffusion)
-  real, parameter :: K_ft = 1.5 ! m^2 s^-1 (FT vertical diffusion)
-  real :: delz
-
-  if (nrand+2.gt.max_rands) nrand=1
-  part%turbvelu = ((2*hor_diffu)/tstep)**0.5 * rands(nrand)
-  part%turbvelv = ((2*hor_diffu)/tstep)**0.5 * rands(nrand+1)
-  part%turbvelw = sqrt((2.0 * K_ft) / tstep) * rands(nrand + 2)
-  nrand=nrand+3
-
-  call random_number(rnd)
-  part%zmetres = rnd(1) * part%hbl
-
-  ! Apply a vertical step equal in size to FT diffusion
-  delz = part%turbvelw * tstep
-
-  ! Reflection and position updates
-  if (delz.lt.-part%zmetres) then         ! reflection at ground
-    part%zmetres = -part%zmetres - delz
-  else if (delz.gt.(part%hbl-part%zmetres)) then ! reflection at top
-    part%zmetres = -part%zmetres-delz+2.*part%hbl
-  else                         ! no reflection
-    part%zmetres = part%zmetres+delz
-  endif
-
-end subroutine fixed_k_within_bl
-
-subroutine fixed_k_above_bl(part)
-  use particleML, only: extraParticle, Particle
-  implicit none
-
-  type(Particle),      intent(inout) :: part
-
-  real, parameter :: hor_diffu_ft = 5300.0/4.0 ! m^2 s^-1
-  real, parameter :: K_ft = 1.5 ! m^2 s^-1
-  real :: dt, delz
-
-  dt = tstep
-
-  ! Turbulent velocities
-  if (nrand + 2 .gt. max_rands) nrand = 1
-  part%turbvelu = sqrt((2.0 * hor_diffu_ft) / dt) * rands(nrand)
-  part%turbvelv = sqrt((2.0 * hor_diffu_ft) / dt) * rands(nrand+1)
-  part%turbvelw = sqrt((2.0 * K_ft) / dt) * rands(nrand+2)
-  nrand = nrand + 3
-
-  ! Apply a vertical step
-  delz = part%turbvelw * dt
-
-  if (part%zmetres+delz .lt. part%hbl) then
-    part%zmetres = 2*part%hbl - (part%zmetres + delz)
-  else
-    part%zmetres = part%zmetres + delz
-  endif
-
-end subroutine fixed_k_above_bl
 
 subroutine tke_diffusion(part, pextra, dt_remaining, adaptive)
   USE particleML, only: extraParticle, Particle
