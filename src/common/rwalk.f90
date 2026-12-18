@@ -35,7 +35,7 @@ module rwalkML
   real(real64), parameter :: labove = 0.03 ! Standard l-eta above the mixing layer
   real(real64), parameter :: entrainment = 0.1 ! Entrainment zone = 10%*h
   real, parameter :: dt_min = 1.0 ! minimum timestep size for adaptive timestepping
-  real, parameter :: free_troposphere_kh = 1.25, free_troposphere_kz = 0.2 ! m^2/s
+  real, parameter :: free_troposphere_kh = 18.75, free_troposphere_kz = 1.0 ! m^2/s
 
   ! Values for random number generation
   integer, parameter :: max_draws = 3333333
